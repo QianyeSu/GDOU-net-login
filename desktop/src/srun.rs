@@ -27,6 +27,7 @@ type HmacMd5 = Hmac<Md5>;
 const BASE64_ALPHABET: &str = "LVoJPiCN2R8G90yg+hmFHuacZ1OWMnrsSTXkYpUq/3dlbfKwv6xztjI7DeBE45QA";
 const HTTP_TIMEOUT: Duration = Duration::from_secs(5);
 const PROBE_TIMEOUT: Duration = Duration::from_millis(1500);
+#[cfg(target_os = "windows")]
 const DIAGNOSTIC_COMMAND_TIMEOUT: Duration = Duration::from_secs(4);
 
 #[derive(Debug, Clone)]
@@ -219,20 +220,18 @@ impl SrunClient {
         let (portal_url, ac_id, ip) = self.resolve_login_context(&detected).await?;
         let token = self.get_challenge_at(&portal_url, &ip, ac_id).await?;
         let hmd5 = hmac_md5_hex(password, &token)?;
-        let info = format!(
-            "{{SRBX1}}{}",
-            fkbase64(xencode(
-                &serde_json::json!({
-                    "username": self.config.username,
-                    "password": password,
-                    "ip": ip.to_string(),
-                    "acid": ac_id.to_string(),
-                    "enc_ver": "srun_bx1",
-                })
-                .to_string(),
-                &token
-            ))
-        );
+        let encoded_info = fkbase64(xencode(
+            &serde_json::json!({
+                "username": self.config.username,
+                "password": password,
+                "ip": ip.to_string(),
+                "acid": ac_id.to_string(),
+                "enc_ver": "srun_bx1",
+            })
+            .to_string(),
+            &token,
+        ))?;
+        let info = format!("{{SRBX1}}{encoded_info}");
         let chksum = sha1_hex(&format!(
             "{token}{username}{token}{hmd5}{token}{ac_id}{token}{ip}{token}{n}{token}{ty}{token}{info}",
             token = token,
@@ -1464,6 +1463,7 @@ fn tun_detected() -> bool {
     false
 }
 
+#[cfg(target_os = "windows")]
 fn is_virtual_route(interface: &str, source: Option<&IpAddr>, next_hop: Option<&str>) -> bool {
     let interface = interface.to_ascii_lowercase();
     let name_matches = [
@@ -1479,6 +1479,7 @@ fn is_virtual_route(interface: &str, source: Option<&IpAddr>, next_hop: Option<&
     name_matches || source_matches || next_hop_matches
 }
 
+#[cfg(target_os = "windows")]
 fn is_proxy_reserved_ip(ip: &IpAddr) -> bool {
     match ip {
         IpAddr::V4(ip) => {
@@ -1573,10 +1574,11 @@ fn split(buffer: Vec<u32>, include_size: bool) -> Vec<u8> {
     bytes
 }
 
-fn fkbase64(payload: Vec<u8>) -> String {
-    let alphabet = Alphabet::new(BASE64_ALPHABET).expect("invalid base64 alphabet");
+fn fkbase64(payload: Vec<u8>) -> Result<String> {
+    let alphabet =
+        Alphabet::new(BASE64_ALPHABET).map_err(|err| anyhow!("invalid base64 alphabet: {err}"))?;
     let engine = GeneralPurpose::new(&alphabet, GeneralPurposeConfig::new());
-    engine.encode(payload)
+    Ok(engine.encode(payload))
 }
 
 #[cfg(test)]

@@ -17,6 +17,19 @@ strip = true
 debug = 0
 incremental = false
 
+[profile.fast-test]
+inherits = "dev"
+opt-level = 0
+debug = 0
+codegen-units = 256
+incremental = true
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[lints.clippy]
+undocumented_unsafe_blocks = "deny"
+
 [dependencies]
 anyhow = "1"
 base64 = "0.22"
@@ -45,6 +58,7 @@ windows-sys = { version = "0.60", features = [
     "Win32_NetworkManagement_IpHelper",
     "Win32_NetworkManagement_Ndis",
     "Win32_Networking_WinSock",
+    "Win32_Security",
     "Win32_System_Registry",
     "Win32_UI_WindowsAndMessaging",
     "Win32_UI_Input_KeyboardAndMouse",

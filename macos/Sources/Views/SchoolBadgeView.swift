@@ -63,8 +63,13 @@ public struct SchoolBadgeView: View {
            let img = NSImage(contentsOf: resourceUrl) {
             return img
         }
-        // Also check direct path for preview / dev
-        let devPath = "/Volumes/TiPlus7100s/GitHub/GDOU-net-login/macos/Resources/icon.png"
+        // Also check direct path relative to source file for preview / dev
+        let devPath = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .appendingPathComponent("Resources/icon.png")
+            .path
         if let img = NSImage(contentsOfFile: devPath) {
             return img
         }

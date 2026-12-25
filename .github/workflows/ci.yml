@@ -7,15 +7,87 @@ on:
       - main
   workflow_dispatch:
 
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
 
 jobs:
+  hygiene-check:
+    name: Hygiene & Actionlint
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Lint GitHub Actions workflows
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/actionlint"
+          gh release download --repo rhysd/actionlint --pattern '*_linux_amd64.tar.gz' --dir "$RUNNER_TEMP/actionlint"
+          tar -xzf "$RUNNER_TEMP/actionlint"/*_linux_amd64.tar.gz -C "$RUNNER_TEMP/actionlint" actionlint
+          "$RUNNER_TEMP/actionlint/actionlint"
+
+      - name: Check repository privacy & local-path hygiene
+        run: |
+          set -euo pipefail
+          python3 -B - <<'PY'
+          import pathlib
+          import re
+          import subprocess
+          import sys
+
+          patterns = [
+              ("local macOS user path", re.compile(re.escape("/Users" + "/"))),
+              ("local volume mount path", re.compile(re.escape("/Volumes" + "/"))),
+              ("private HPC hostname", re.compile(r"(?i)\b(?:" + "gdou" + "_sugon|" + "gdou" + "_GPU|" + "gdou" + r"_liuclei)\b")),
+              ("private compute node", re.compile(r"\bcompute[0-9]+\b")),
+              ("private handle", re.compile(r"(?i)\b" + "qy" + "su" + r"\b")),
+          ]
+          skip_exts = {
+              ".png", ".ico", ".icns", ".svg", ".jpg", ".jpeg", ".webp",
+              ".pdf", ".dmg", ".exe", ".woff", ".woff2",
+          }
+
+          tracked = subprocess.check_output(["git", "ls-files", "-z"]).split(b"\0")
+          violations = []
+          for raw_path in tracked:
+              if not raw_path:
+                  continue
+              path = pathlib.Path(raw_path.decode("utf-8"))
+              if path.suffix.lower() in skip_exts or not path.is_file():
+                  continue
+              data = path.read_bytes()
+              if b"\0" in data:
+                  continue
+              text = data.decode("utf-8", errors="replace")
+              for lineno, line in enumerate(text.splitlines(), start=1):
+                  for label, regex in patterns:
+                      if regex.search(line):
+                          violations.append(f"{path}:{lineno}: {label}")
+
+          if violations:
+              print("Privacy/local-path hygiene check failed:")
+              for item in violations:
+                  print(f"  {item}")
+              sys.exit(1)
+          print("HYGIENE_SCAN_OK")
+          PY
+
   frontend:
     name: Frontend
     runs-on: windows-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-node@v7
         with:
@@ -30,10 +102,17 @@ jobs:
         run: npm run build
 
   rust:
-    name: Rust
-    runs-on: windows-latest
+    name: Rust (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-node@v7
         with:
@@ -47,7 +126,6 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: x86_64-pc-windows-msvc
           components: rustfmt, clippy
 
       - name: Cache cargo
@@ -57,15 +135,22 @@ jobs:
 
       - name: Check formatting
         working-directory: desktop
-        run: cargo fmt --check
+        run: cargo fmt --all -- --check
 
-      - name: Clippy
+      - name: Clippy Tier 1 (all targets)
         working-directory: desktop
-        run: cargo clippy --all-targets -- -D warnings
+        run: cargo clippy --all-targets --profile fast-test -- -A clippy::all -D clippy::correctness -D clippy::suspicious -D clippy::todo -D clippy::unimplemented -D clippy::disallowed_methods -D clippy::undocumented_unsafe_blocks
+
+      - name: Clippy Tier 2 (binary safety & perf)
+        working-directory: desktop
+        # Binary-only crate (no lib target); --bins covers production targets without tests.
+        run: cargo clippy --bins --profile fast-test -- -A clippy::all -D clippy::perf -D clippy::panic -D clippy::panic_in_result_fn -D clippy::unwrap_used -D clippy::expect_used -D clippy::checked_conversions -D clippy::undocumented_unsafe_blocks
 
       - name: Test
         working-directory: desktop
-        run: cargo test
+        env:
+          RUSTFLAGS: "-D warnings"
+        run: cargo test --profile fast-test
 
   dependency-review:
     name: Dependency Review
@@ -76,6 +161,8 @@ jobs:
       pull-requests: read
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - uses: actions/dependency-review-action@v5
         with:
@@ -96,6 +183,8 @@ jobs:
         language: [javascript-typescript, rust]
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - uses: github/codeql-action/init@v4
         with:

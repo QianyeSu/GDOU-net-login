@@ -16,12 +16,17 @@ on:
     tags:
       - "desktop-v*"
 
+permissions:
+  contents: read
+
 jobs:
   windows:
     name: Windows installer
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -177,7 +182,9 @@ jobs:
     name: macOS (Apple Silicon arm64, macOS 15+)
     runs-on: macos-15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: Setup Apple Certificate (if configured in Secrets)
         id: cert
@@ -199,7 +206,11 @@ jobs:
 
             security import "$CERT_PATH" -P "$MACOS_CERTIFICATE_PWD" -A -t cert -f pkcs12 -k "$KEYCHAIN_PATH"
             security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PWD" "$KEYCHAIN_PATH"
-            security list-keychains -d user -s "$KEYCHAIN_PATH" $(security list-keychains -d user | tr -d '"')
+            KEYCHAINS=("$KEYCHAIN_PATH")
+            while IFS= read -r kc; do
+              [ -n "$kc" ] && KEYCHAINS+=("$kc")
+            done < <(security list-keychains -d user | tr -d '"' | sed 's/^[[:space:]]*//')
+            security list-keychains -d user -s "${KEYCHAINS[@]}"
 
             IDENTITY=$(security find-identity -v -p codesigning "$KEYCHAIN_PATH" | grep -E "Apple Development|Developer ID Application|Apple Distribution|Mac Developer" | head -1 | awk -F'"' '{print $2}')
             if [ -z "$IDENTITY" ]; then
@@ -235,24 +246,33 @@ jobs:
       contents: write
     if: (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/desktop-v')) || (github.event_name == 'workflow_dispatch' && inputs.publish_release)
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: Download Windows artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: windows-assets
           path: release-assets
 
       - name: Download macOS artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: macos-assets
           path: release-assets
 
       - name: Generate SHA256 checksums
         working-directory: release-assets
+        shell: bash
         run: |
-          sha256sum * > SHA256SUMS.txt || true
+          set -euo pipefail
+          mapfile -t files < <(find . -maxdepth 1 -type f ! -name 'SHA256SUMS.txt' -printf '%P\n' | LC_ALL=C sort)
+          if (( ${#files[@]} == 0 )); then
+            echo "No release assets found for checksum generation."
+            exit 1
+          fi
+          sha256sum "${files[@]}" > SHA256SUMS.txt
 
       - name: Publish Release
         uses: softprops/action-gh-release@v2

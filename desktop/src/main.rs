@@ -12,6 +12,7 @@ use crate::srun::{
     RouteInfo, SrunClient, UrlPurpose,
 };
 use anyhow::{Context, Result};
+#[cfg(target_os = "windows")]
 use encoding_rs::GBK;
 use serde::Serialize;
 use std::net::IpAddr;
@@ -54,11 +55,14 @@ const CREATE_NO_WINDOW: u32 = 0x08000000;
 
 const REPOSITORY_URL: &str = "https://github.com/QianyeSu/GDOU-net-login";
 const RELEASES_URL: &str = "https://github.com/QianyeSu/GDOU-net-login/releases";
+#[cfg(target_os = "windows")]
 const STARTUP_ENTRY_NAME: &str = "GDOU Net Login";
+#[cfg(target_os = "windows")]
 const STARTUP_SCRIPT_NAME: &str = "GDOU Net Login.vbs";
 const AUTH_COOLDOWN: Duration = Duration::from_secs(10);
 const COMMAND_COOLDOWN: Duration = Duration::from_secs(2);
 const NETWORK_INTERFACES_CACHE_TTL: Duration = Duration::from_secs(8);
+#[cfg(target_os = "windows")]
 const NETWORK_COMMAND_TIMEOUT: Duration = Duration::from_secs(4);
 
 #[derive(Debug, Clone, serde::Deserialize, Serialize)]
@@ -383,6 +387,9 @@ fn start_drag_cmd(window: tauri::Window) {
         };
 
         if let Ok(hwnd) = window.hwnd() {
+            // SAFETY: `hwnd.0` is a valid top-level window handle owned by Tauri for the active
+            // `window` instance, and `ReleaseCapture`/`SendMessageW` with `WM_NCLBUTTONDOWN` and
+            // `HTCAPTION` is a standard Win32 caption-drag call.
             unsafe {
                 ReleaseCapture();
                 SendMessageW(hwnd.0 as HWND, WM_NCLBUTTONDOWN, HTCAPTION as usize, 0);
@@ -419,6 +426,8 @@ fn start_resize_cmd(window: tauri::Window, direction: String) {
 
         if hit_test != 0 {
             if let Ok(hwnd) = window.hwnd() {
+                // SAFETY: `hwnd.0` is a valid top-level window handle owned by Tauri for `window`,
+                // and `hit_test` is a validated non-zero Win32 `HT*` resize hit-test constant.
                 unsafe {
                     ReleaseCapture();
                     SendMessageW(hwnd.0 as HWND, WM_NCLBUTTONDOWN, hit_test as usize, 0);
@@ -435,7 +444,7 @@ fn start_resize_cmd(window: tauri::Window, direction: String) {
 
 #[tauri::command]
 fn network_monitor_snapshot_cmd(state: State<'_, AppState>) -> NetworkMonitorSnapshot {
-    let mut guard = state.network_monitor.lock().unwrap();
+    let mut guard = lock_mutex(&state.network_monitor);
     let networks = guard.get_or_insert_with(Networks::new_with_refreshed_list);
     networks.refresh(true);
 
@@ -491,7 +500,7 @@ async fn list_network_interfaces_cmd(
 ) -> Result<Vec<NetworkInterfaceInfo>, String> {
     let force = force.unwrap_or(false);
     if !force {
-        if let Some(cache) = state.network_interfaces_cache.lock().unwrap().as_ref() {
+        if let Some(cache) = lock_mutex(&state.network_interfaces_cache).as_ref() {
             if cache.created_at.elapsed() <= NETWORK_INTERFACES_CACHE_TTL {
                 return Ok(cache.items.clone());
             }
@@ -502,7 +511,7 @@ async fn list_network_interfaces_cmd(
         .await
         .map_err(|err| format!("网卡刷新任务异常：{err}"))?
         .map_err(|err| format!("{err:#}"))?;
-    *state.network_interfaces_cache.lock().unwrap() = Some(NetworkInterfaceCache {
+    *lock_mutex(&state.network_interfaces_cache) = Some(NetworkInterfaceCache {
         created_at: Instant::now(),
         items: items.clone(),
     });
@@ -554,6 +563,8 @@ fn read_windows_adapter_interfaces() -> Result<Vec<ParsedInterface>> {
     let mut buffer = vec![0u8; size as usize];
     let flags = GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST;
 
+    // SAFETY: `buffer` is allocated with `size` writable bytes and `size` is passed as an
+    // in/out byte count for `GetAdaptersAddresses`.
     let mut result = unsafe {
         GetAdaptersAddresses(
             AF_INET as u32,
@@ -566,6 +577,8 @@ fn read_windows_adapter_interfaces() -> Result<Vec<ParsedInterface>> {
 
     if result == ERROR_BUFFER_OVERFLOW {
         buffer.resize(size as usize, 0);
+        // SAFETY: `buffer` has been resized to the required `size` reported by the first
+        // `GetAdaptersAddresses` call.
         result = unsafe {
             GetAdaptersAddresses(
                 AF_INET as u32,
@@ -584,6 +597,8 @@ fn read_windows_adapter_interfaces() -> Result<Vec<ParsedInterface>> {
     let mut items = Vec::new();
     let mut adapter = buffer.as_ptr().cast::<IP_ADAPTER_ADDRESSES_LH>();
     while !adapter.is_null() {
+        // SAFETY: `adapter` is non-null and points into the initialized `GetAdaptersAddresses`
+        // output buffer.
         let adapter_ref = unsafe { &*adapter };
         let alias = wide_ptr_to_string(adapter_ref.FriendlyName)
             .or_else(|| ansi_ptr_to_string(adapter_ref.AdapterName))
@@ -595,6 +610,7 @@ fn read_windows_adapter_interfaces() -> Result<Vec<ParsedInterface>> {
 
         let mut address = adapter_ref.FirstUnicastAddress;
         while !address.is_null() {
+            // SAFETY: `address` is non-null and points to a unicast node inside `buffer`.
             let address_ref = unsafe { &*address };
             if let Some(ip) = socket_address_to_ipv4(address_ref.Address.lpSockaddr) {
                 items.push(ParsedInterface {
@@ -620,6 +636,7 @@ fn first_ipv4_from_gateway(
     mut gateway: *mut windows_sys::Win32::NetworkManagement::IpHelper::IP_ADAPTER_GATEWAY_ADDRESS_LH,
 ) -> Option<String> {
     while !gateway.is_null() {
+        // SAFETY: `gateway` is non-null and points to a gateway node inside the adapter buffer.
         let gateway_ref = unsafe { &*gateway };
         if let Some(ip) = socket_address_to_ipv4(gateway_ref.Address.lpSockaddr) {
             return Some(ip.to_string());
@@ -635,6 +652,7 @@ fn dns_ipv4_list(
 ) -> Vec<String> {
     let mut items = Vec::new();
     while !dns.is_null() {
+        // SAFETY: `dns` is non-null and points to a DNS server node inside the adapter buffer.
         let dns_ref = unsafe { &*dns };
         if let Some(ip) = socket_address_to_ipv4(dns_ref.Address.lpSockaddr) {
             items.push(ip.to_string());
@@ -651,10 +669,13 @@ fn socket_address_to_ipv4(
     if sockaddr.is_null() {
         return None;
     }
+    // SAFETY: `sockaddr` is non-null and points to an initialized WinSock `SOCKADDR` from
+    // `GetAdaptersAddresses`; reading `sin_family` determines whether it is `SOCKADDR_IN`.
     let sockaddr_in = unsafe { &*(sockaddr.cast::<SOCKADDR_IN>()) };
     if sockaddr_in.sin_family != AF_INET {
         return None;
     }
+    // SAFETY: `sin_family == AF_INET` guarantees `S_un.S_un_b` holds the IPv4 octets.
     let octets = unsafe {
         let bytes = sockaddr_in.sin_addr.S_un.S_un_b;
         [bytes.s_b1, bytes.s_b2, bytes.s_b3, bytes.s_b4]
@@ -668,6 +689,7 @@ fn wide_ptr_to_string(ptr: windows_sys::core::PWSTR) -> Option<String> {
         return None;
     }
     let mut len = 0usize;
+    // SAFETY: `ptr` is non-null and NUL-terminated for the lifetime of the adapter buffer.
     unsafe {
         while *ptr.add(len) != 0 {
             len += 1;
@@ -687,6 +709,7 @@ fn ansi_ptr_to_string(ptr: windows_sys::core::PSTR) -> Option<String> {
         return None;
     }
     let mut len = 0usize;
+    // SAFETY: `ptr` is non-null and NUL-terminated for the lifetime of the adapter buffer.
     unsafe {
         while *ptr.add(len) != 0 {
             len += 1;
@@ -877,6 +900,7 @@ fn easyconnect_is_active() -> bool {
     false
 }
 
+#[cfg(any(target_os = "windows", test))]
 fn has_active_easyconnect_adapter(items: &[ParsedInterface]) -> bool {
     items.iter().any(|item| {
         if !item.is_up {
@@ -997,6 +1021,7 @@ fn is_gateway_present(value: Option<&str>) -> bool {
         .is_some_and(|value| !value.is_empty() && value != "0.0.0.0")
 }
 
+#[cfg(target_os = "windows")]
 fn parse_ipconfig_interfaces(text: &str) -> Vec<ParsedInterface> {
     let mut interfaces = Vec::new();
     let mut current: Option<ParsedInterface> = None;
@@ -1065,11 +1090,13 @@ fn parse_ipconfig_interfaces(text: &str) -> Vec<ParsedInterface> {
     interfaces
 }
 
+#[cfg(target_os = "windows")]
 fn split_ipconfig_field(line: &str) -> Option<(&str, &str)> {
     let (key, value) = line.split_once(':')?;
     Some((key.trim(), value.trim()))
 }
 
+#[cfg(target_os = "windows")]
 fn clean_ipconfig_value(value: &str) -> String {
     value
         .split('(')
@@ -1080,6 +1107,7 @@ fn clean_ipconfig_value(value: &str) -> String {
         .to_string()
 }
 
+#[cfg(target_os = "windows")]
 fn looks_like_ipv4(value: &str) -> bool {
     value
         .split_whitespace()
@@ -1144,7 +1172,7 @@ fn load_state_cmd(state: State<'_, AppState>) -> Result<UiResponse, String> {
     } else {
         load_password(&cfg).unwrap_or_default()
     };
-    let online = *state.last_online.lock().unwrap();
+    let online = *lock_mutex(&state.last_online);
     Ok(UiResponse {
         status: "Ready".to_string(),
         config: Some(ui_config_from_app_config(&cfg, password)),
@@ -1900,7 +1928,23 @@ fn cleanup_legacy_startup_script() {
 }
 
 #[cfg(target_os = "windows")]
-fn startup_registry_key_at(path: &str, access: u32, create: bool) -> Result<Option<HKEY>> {
+struct RegKeyGuard(HKEY);
+
+#[cfg(target_os = "windows")]
+impl Drop for RegKeyGuard {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            // SAFETY: `self.0` was returned by `RegOpenKeyExW` or `RegCreateKeyExW` and has not
+            // been closed yet.
+            unsafe {
+                RegCloseKey(self.0);
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn startup_registry_key_at(path: &str, access: u32, create: bool) -> Result<Option<RegKeyGuard>> {
     use std::os::windows::ffi::OsStrExt;
 
     let key_name: Vec<u16> = std::ffi::OsStr::new(path)
@@ -1908,6 +1952,8 @@ fn startup_registry_key_at(path: &str, access: u32, create: bool) -> Result<Opti
         .chain(std::iter::once(0))
         .collect();
     let mut key: HKEY = std::ptr::null_mut();
+    // SAFETY: `key_name` is a NUL-terminated UTF-16 string and `key` receives the opened or
+    // created registry handle on `ERROR_SUCCESS`.
     let status = unsafe {
         if create {
             RegCreateKeyExW(
@@ -1926,7 +1972,7 @@ fn startup_registry_key_at(path: &str, access: u32, create: bool) -> Result<Opti
         }
     };
     if status == ERROR_SUCCESS {
-        Ok(Some(key))
+        Ok(Some(RegKeyGuard(key)))
     } else if !create && status == windows_sys::Win32::Foundation::ERROR_FILE_NOT_FOUND {
         Ok(None)
     } else {
@@ -1935,7 +1981,7 @@ fn startup_registry_key_at(path: &str, access: u32, create: bool) -> Result<Opti
 }
 
 #[cfg(target_os = "windows")]
-fn startup_registry_key(access: u32, create: bool) -> Result<Option<HKEY>> {
+fn startup_registry_key(access: u32, create: bool) -> Result<Option<RegKeyGuard>> {
     startup_registry_key_at(STARTUP_RUN_KEY, access, create)
 }
 
@@ -1957,9 +2003,11 @@ fn read_startup_value() -> Result<Option<String>> {
     let value_name = startup_value_name();
     let mut value_type = 0;
     let mut byte_len = 0;
+    // SAFETY: `key.0` is an open registry key, `value_name` is NUL-terminated UTF-16, and passing
+    // a null data pointer queries the required byte length.
     let status = unsafe {
         RegQueryValueExW(
-            key,
+            key.0,
             value_name.as_ptr(),
             std::ptr::null_mut(),
             &mut value_type,
@@ -1968,28 +2016,20 @@ fn read_startup_value() -> Result<Option<String>> {
         )
     };
     if status == windows_sys::Win32::Foundation::ERROR_FILE_NOT_FOUND {
-        unsafe {
-            RegCloseKey(key);
-        }
         return Ok(None);
     }
     if status != ERROR_SUCCESS {
-        unsafe {
-            RegCloseKey(key);
-        }
         anyhow::bail!("failed to query startup registry value (Windows error {status})");
     }
     if value_type != REG_SZ && value_type != REG_EXPAND_SZ {
-        unsafe {
-            RegCloseKey(key);
-        }
         anyhow::bail!("startup registry value has unsupported type {value_type}");
     }
 
     let mut bytes = vec![0u8; byte_len as usize];
+    // SAFETY: `bytes` is allocated with `byte_len` writable bytes for `RegQueryValueExW`.
     let status = unsafe {
         RegQueryValueExW(
-            key,
+            key.0,
             value_name.as_ptr(),
             std::ptr::null_mut(),
             &mut value_type,
@@ -1997,9 +2037,6 @@ fn read_startup_value() -> Result<Option<String>> {
             &mut byte_len,
         )
     };
-    unsafe {
-        RegCloseKey(key);
-    }
     if status != ERROR_SUCCESS {
         anyhow::bail!("failed to read startup registry value (Windows error {status})");
     }
@@ -2028,9 +2065,11 @@ fn write_startup_value(value: &str) -> Result<()> {
         .encode_wide()
         .chain(std::iter::once(0))
         .collect();
+    // SAFETY: `key.0` is an open writable registry key, `value_name` is NUL-terminated UTF-16,
+    // and `value_data` is a NUL-terminated UTF-16 slice whose byte length is passed to `RegSetValueExW`.
     let status = unsafe {
         RegSetValueExW(
-            key,
+            key.0,
             value_name.as_ptr(),
             0,
             REG_SZ,
@@ -2038,9 +2077,6 @@ fn write_startup_value(value: &str) -> Result<()> {
             (value_data.len() * std::mem::size_of::<u16>()) as u32,
         )
     };
-    unsafe {
-        RegCloseKey(key);
-    }
     if status != ERROR_SUCCESS {
         anyhow::bail!("failed to write startup registry value (Windows error {status})");
     }
@@ -2066,10 +2102,9 @@ fn delete_startup_value_at(path: &str) -> Result<()> {
         return Ok(());
     };
     let value_name = startup_value_name();
-    let status = unsafe { RegDeleteValueW(key, value_name.as_ptr()) };
-    unsafe {
-        RegCloseKey(key);
-    }
+    // SAFETY: `key.0` is an open registry key with `KEY_SET_VALUE` and `value_name` is NUL-terminated UTF-16.
+    let status = unsafe { RegDeleteValueW(key.0, value_name.as_ptr()) };
+    drop(key);
     if status == ERROR_SUCCESS || status == windows_sys::Win32::Foundation::ERROR_FILE_NOT_FOUND {
         return Ok(());
     }
@@ -2197,11 +2232,11 @@ fn online_status_to_option(status: &Result<PortalOnlineStatus>) -> Option<bool> 
 }
 
 fn current_timestamp_ms() -> u64 {
-    SystemTime::now()
+    let ms = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
-        .as_millis()
-        .min(u64::MAX as u128) as u64
+        .as_millis();
+    u64::try_from(ms).unwrap_or(u64::MAX)
 }
 
 fn record_last_reconnect(cfg: &mut AppConfig) -> u64 {
@@ -2231,7 +2266,7 @@ fn start_auto_reconnect_with_config(
     state: &State<AppState>,
     cfg: AppConfig,
 ) -> Result<()> {
-    let mut guard = state.watcher.lock().unwrap();
+    let mut guard = lock_mutex(&state.watcher);
     if guard.is_some() {
         return Ok(());
     }
@@ -2252,7 +2287,7 @@ fn start_auto_reconnect_with_config(
 }
 
 fn stop_auto_reconnect(state: &State<AppState>) {
-    let mut guard = state.watcher.lock().unwrap();
+    let mut guard = lock_mutex(&state.watcher);
     if let Some(watcher) = guard.take() {
         watcher.stop.store(true, Ordering::Relaxed);
         let _ = watcher.join.join();
@@ -2269,7 +2304,7 @@ fn begin_auth_run(state: &AppState) -> Result<AuthRunGuard<'_>, String> {
     }
 
     let now = Instant::now();
-    let mut last = state.last_auth_at.lock().unwrap();
+    let mut last = lock_mutex(&state.last_auth_at);
     if let Some(last_at) = *last {
         let elapsed = now.saturating_duration_since(last_at);
         if elapsed < AUTH_COOLDOWN {
@@ -2286,7 +2321,7 @@ fn begin_auth_run(state: &AppState) -> Result<AuthRunGuard<'_>, String> {
 
 fn throttle_command(state: &AppState) -> Result<(), String> {
     let now = Instant::now();
-    let mut last = state.last_command_at.lock().unwrap();
+    let mut last = lock_mutex(&state.last_command_at);
     if let Some(last_at) = *last {
         let elapsed = now.saturating_duration_since(last_at);
         if elapsed < COMMAND_COOLDOWN {
@@ -2402,7 +2437,7 @@ fn format_route(route: &RouteInfo) -> String {
 }
 
 fn is_auto_reconnect_running(state: &State<AppState>) -> bool {
-    state.watcher.lock().unwrap().is_some()
+    lock_mutex(&state.watcher).is_some()
 }
 
 fn empty_dash(value: &str) -> &str {
@@ -2628,8 +2663,14 @@ fn auto_reconnect_loop(
     }
 }
 
+fn lock_mutex<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
 fn set_cached_online(cache: &Arc<Mutex<Option<bool>>>, online: Option<bool>) {
-    *cache.lock().unwrap() = online;
+    *lock_mutex(cache) = online;
 }
 
 #[cfg(test)]

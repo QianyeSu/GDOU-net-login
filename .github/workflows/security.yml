@@ -1,0 +1,55 @@
+name: Security & Dependency Audit
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "desktop/Cargo.toml"
+      - "desktop/Cargo.lock"
+      - "desktop/deny.toml"
+      - ".github/workflows/security.yml"
+  pull_request:
+    branches: [main]
+    paths:
+      - "desktop/Cargo.toml"
+      - "desktop/Cargo.lock"
+      - "desktop/deny.toml"
+      - ".github/workflows/security.yml"
+  schedule:
+    - cron: "0 6 * * 1"
+  workflow_dispatch:
+
+concurrency:
+  group: security-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  cargo-audit:
+    name: Cargo Audit & Deny
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-audit,cargo-deny
+
+      - name: Enforce cargo-deny policies (licenses, bans, sources)
+        working-directory: desktop
+        run: cargo deny check licenses bans sources
+
+      - name: Enforce cargo-deny advisories
+        working-directory: desktop
+        run: cargo deny check advisories
+
+      - name: Audit dependencies against RustSec advisories
+        working-directory: desktop
+        run: cargo audit
