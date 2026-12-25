@@ -17,6 +17,19 @@ strip = true
 debug = 0
 incremental = false
 
+[profile.fast-test]
+inherits = "dev"
+opt-level = 0
+debug = 0
+codegen-units = 256
+incremental = true
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[lints.clippy]
+undocumented_unsafe_blocks = "deny"
+
 [dependencies]
 anyhow = "1"
 base64 = "0.22"
