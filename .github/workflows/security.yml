@@ -42,10 +42,14 @@ jobs:
         with:
           tool: cargo-audit,cargo-deny
 
+      - name: Enforce cargo-deny policies (licenses, bans, sources)
+        working-directory: desktop
+        run: cargo deny check licenses bans sources
+
+      - name: Enforce cargo-deny advisories
+        working-directory: desktop
+        run: cargo deny check advisories
+
       - name: Audit dependencies against RustSec advisories
         working-directory: desktop
         run: cargo audit
-
-      - name: Enforce cargo-deny policies (advisories, licenses, bans, sources)
-        working-directory: desktop
-        run: cargo deny check advisories licenses bans sources

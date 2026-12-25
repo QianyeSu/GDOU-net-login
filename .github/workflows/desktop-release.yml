@@ -206,7 +206,11 @@ jobs:
 
             security import "$CERT_PATH" -P "$MACOS_CERTIFICATE_PWD" -A -t cert -f pkcs12 -k "$KEYCHAIN_PATH"
             security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PWD" "$KEYCHAIN_PATH"
-            security list-keychains -d user -s "$KEYCHAIN_PATH" $(security list-keychains -d user | tr -d '"')
+            KEYCHAINS=("$KEYCHAIN_PATH")
+            while IFS= read -r kc; do
+              [ -n "$kc" ] && KEYCHAINS+=("$kc")
+            done < <(security list-keychains -d user | tr -d '"' | sed 's/^[[:space:]]*//')
+            security list-keychains -d user -s "${KEYCHAINS[@]}"
 
             IDENTITY=$(security find-identity -v -p codesigning "$KEYCHAIN_PATH" | grep -E "Apple Development|Developer ID Application|Apple Distribution|Mac Developer" | head -1 | awk -F'"' '{print $2}')
             if [ -z "$IDENTITY" ]; then
