@@ -275,7 +275,7 @@ jobs:
           sha256sum "${files[@]}" > SHA256SUMS.txt
 
       - name: Publish Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ github.event.inputs.release_tag || github.ref_name }}
           files: release-assets/*
